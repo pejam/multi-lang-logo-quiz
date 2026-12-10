@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'pronunciation.dart';
+import 'catalog.dart';
 
 void main() => runApp(const MyApp());
 
@@ -16,25 +17,7 @@ const mint = Color(0xffe6f4ea);
 const coral = Color(0xffffd6bd);
 const border = Color(0xffe2e8de);
 
-class Animal {
-  const Animal(this.word, this.meaning, this.color);
-
-  final String word;
-  final String meaning;
-  final Color color;
-  String get image => 'assets/quiz/art/$word.jpg';
-  String sound(bool prompt) =>
-      'assets/quiz/audio/${prompt ? 'find_' : ''}$word.wav';
-}
-
-const animals = [
-  Animal('cat', 'گربه', Color(0xffc9efda)),
-  Animal('dog', 'سگ', Color(0xffdadefa)),
-  Animal('rabbit', 'خرگوش', Color(0xffffdfcd)),
-  Animal('elephant', 'فیل', Color(0xffcfebfa)),
-  Animal('lion', 'شیر', Color(0xfff8ebbb)),
-  Animal('fish', 'ماهی', Color(0xffcdf3ed)),
-];
+enum Screen { worlds, levels, play, win, album }
 
 enum Stage { learn, find, spell }
 
@@ -98,20 +81,69 @@ class _QuizState extends State<Quiz> {
   int animalIndex = 0;
   int audioRequest = 0;
   Stage stage = Stage.learn;
-  late List<Animal> options;
-  Animal? guess;
+  late List<WordCard> options;
+  WordCard? guess;
   bool meaning = false;
-  bool albumOpen = false;
+  Screen screen = Screen.worlds;
+  World world = World.animals;
+  World albumWorld = World.animals;
+  int level = 0;
+  bool celebrating = false;
+  int celebrationId = 0;
   String feedback = '';
 
-  Animal get animal => animals[animalIndex];
+  List<WordCard> get words => world.levels[level];
+  WordCard get animal => words[animalIndex];
+
+  int score(World category, int index) => category.levels[index]
+      .where((word) => collected.contains(word.word))
+      .length;
+
+  bool complete(World category, int index) =>
+      score(category, index) == category.levels[index].length;
+
+  bool unlocked(World category, int index) =>
+      index == 0 || complete(category, index - 1);
+
+  void show(Screen next) => setState(() {
+        if (next == Screen.album) albumWorld = world;
+        screen = next;
+      });
+
+  void openLevel(int index) {
+    if (!unlocked(world, index)) return;
+    setState(() {
+      level = index;
+      final unfinished =
+          words.indexWhere((word) => !collected.contains(word.word));
+      animalIndex = unfinished < 0 ? 0 : unfinished;
+      prepareRound();
+      screen = Screen.play;
+    });
+  }
+
+  void nextWord() {
+    setState(() {
+      if (animalIndex + 1 == words.length) {
+        screen = Screen.win;
+      } else {
+        animalIndex++;
+        prepareRound();
+      }
+    });
+  }
+
+  void celebrate() {
+    celebrating = true;
+    celebrationId++;
+  }
+
   bool get spelled => picks.map((i) => letters[i]).join() == animal.word;
   bool get correctChoice => guess == animal;
 
   @override
   void initState() {
     super.initState();
-    prepareRound();
     restoreAlbum();
   }
 
@@ -137,7 +169,7 @@ class _QuizState extends State<Quiz> {
   }
 
   void prepareRound() {
-    final distractors = animals.where((item) => item != animal).toList()
+    final distractors = words.where((item) => item != animal).toList()
       ..shuffle(random);
     options = [animal, ...distractors.take(2)]..shuffle(random);
     letters
@@ -149,9 +181,10 @@ class _QuizState extends State<Quiz> {
     meaning = false;
     stage = Stage.learn;
     feedback = '';
+    celebrating = false;
   }
 
-  Future<void> speak(Animal item, {bool prompt = false}) async {
+  Future<void> speak(WordCard item, {bool prompt = false}) async {
     final request = ++audioRequest;
     final asset = item.sound(prompt);
     try {
@@ -173,19 +206,17 @@ class _QuizState extends State<Quiz> {
   void findAnimal() {
     setState(() {
       stage = Stage.find;
+      celebrating = false;
       feedback = '';
     });
     unawaited(speak(animal, prompt: true));
   }
 
-  void changeView(bool showAlbum) {
-    setState(() => albumOpen = showAlbum);
-  }
-
-  void pickAnimal(Animal choice) {
+  void pickAnimal(WordCard choice) {
     if (correctChoice) return;
     setState(() {
       guess = choice;
+      if (correctChoice) celebrate();
       feedback = correctChoice
           ? 'آفرین! درست پیداش کردی.'
           : 'دوباره گوش کن و امتحان کن.';
@@ -203,6 +234,7 @@ class _QuizState extends State<Quiz> {
       picks.add(index);
       feedback = '';
       if (spelled) {
+        celebrate();
         final unlocked = collected.add(animal.word);
         feedback = unlocked
             ? 'آفرین! کارت تازه به آلبومت اضافه شد.'
@@ -224,19 +256,35 @@ class _QuizState extends State<Quiz> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => WillPopScope(
+      onWillPop: () async {
+        switch (screen) {
+          case Screen.worlds:
+            return true;
+          case Screen.levels:
+          case Screen.album:
+            show(Screen.worlds);
+            break;
+          case Screen.play:
+          case Screen.win:
+            show(Screen.levels);
+            break;
+        }
+        return false;
+      },
+      child: Scaffold(
         body: SafeArea(
           child: Column(
             children: [
               header(),
               Expanded(
                 child: SingleChildScrollView(
-                  key: ValueKey(albumOpen),
+                  key: ValueKey('${screen.name}-$animalIndex'),
                   padding: const EdgeInsets.fromLTRB(20, 32, 20, 36),
                   child: Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 1120),
-                      child: albumOpen ? album() : lesson(),
+                      child: reveal(ValueKey(screen), screenContent()),
                     ),
                   ),
                 ),
@@ -244,7 +292,7 @@ class _QuizState extends State<Quiz> {
             ],
           ),
         ),
-      );
+      ));
 
   Widget header() => Material(
         color: Colors.white,
@@ -273,11 +321,11 @@ class _QuizState extends State<Quiz> {
                             fontWeight: FontWeight.w900,
                             letterSpacing: -1)),
                   ),
-                  nav('بازی', Icons.extension_outlined, !albumOpen,
-                      () => changeView(false)),
+                  nav('بازی', Icons.sports_esports_outlined,
+                      screen != Screen.album, () => show(Screen.worlds)),
                   const SizedBox(width: 4),
-                  nav('آلبوم', Icons.auto_stories_outlined, albumOpen,
-                      () => changeView(true)),
+                  nav('آلبوم', Icons.auto_stories_outlined,
+                      screen == Screen.album, () => show(Screen.album)),
                 ],
               ),
             ),
@@ -297,6 +345,295 @@ class _QuizState extends State<Quiz> {
         label: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
       );
 
+  Widget screenContent() {
+    switch (screen) {
+      case Screen.worlds:
+        return worlds();
+      case Screen.levels:
+        return levelMap();
+      case Screen.play:
+        return lesson();
+      case Screen.win:
+        return victory();
+      case Screen.album:
+        return album();
+    }
+  }
+
+  Widget worlds() => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xff183c5b), Color(0xff216950)],
+                  begin: Alignment.bottomLeft,
+                  end: Alignment.topRight,
+                ),
+                borderRadius: BorderRadius.circular(33),
+              ),
+              child: Stack(
+                children: [
+                  const Positioned(
+                    top: 24,
+                    left: 32,
+                    child: Icon(Icons.auto_awesome,
+                        size: 72, color: Color(0x44fff2ab)),
+                  ),
+                  const Positioned(
+                    bottom: 14,
+                    left: 112,
+                    child: Icon(Icons.star_rounded,
+                        size: 35, color: Color(0x55ffe193)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(27),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: const [
+                        Text('ماجراجویی واژه‌ها',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 36,
+                                height: 1.3,
+                                fontWeight: FontWeight.w900)),
+                        SizedBox(height: 8),
+                        Text(
+                            'یک دنیا انتخاب کن و با تصویر و صدا انگلیسی بازی کن!',
+                            style: TextStyle(
+                                color: Color(0xffe6f4ea),
+                                fontSize: 16,
+                                height: 1.7)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+            LayoutBuilder(builder: (context, bounds) {
+              final columns = bounds.maxWidth >= 630 ? 2 : 1;
+              final width = (bounds.maxWidth - (columns - 1) * 16) / columns;
+              return Wrap(
+                spacing: 16,
+                runSpacing: 16,
+                children: [
+                  for (final category in World.values)
+                    SizedBox(
+                        width: width,
+                        child: GameTile(
+                          key: ValueKey('world-${category.name}'),
+                          onTap: () => setState(() {
+                            world = category;
+                            screen = Screen.levels;
+                          }),
+                          color: category == World.animals
+                              ? const Color(0xffe0f6e8)
+                              : const Color(0xffffebd8),
+                          child: Padding(
+                            padding: const EdgeInsets.all(18),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(19),
+                                  child: Row(
+                                    children: [
+                                      for (final card in [
+                                        category.levels[0][0],
+                                        category.levels[0][1]
+                                      ])
+                                        Expanded(
+                                            child: AspectRatio(
+                                          aspectRatio: 1.12,
+                                          child: Image.asset(card.image,
+                                              fit: BoxFit.cover),
+                                        )),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 15),
+                                Row(children: [
+                                  Icon(category.icon,
+                                      color: category.accent, size: 28),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                      child: Text(category.label,
+                                          style: const TextStyle(
+                                              fontSize: 25,
+                                              fontWeight: FontWeight.w900))),
+                                  const Icon(Icons.arrow_forward_rounded),
+                                ]),
+                                Text(
+                                    '${persian(category.levels.length)} سطح · ${persian(category.levels.expand((items) => items).length)} واژه',
+                                    style: const TextStyle(
+                                        color: muted, height: 1.7)),
+                              ],
+                            ),
+                          ),
+                        )),
+                ],
+              );
+            }),
+          ],
+        ),
+      );
+
+  Widget levelMap() => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            backButton('انتخاب دنیا', () => show(Screen.worlds)),
+            const SizedBox(height: 12),
+            Text(world.title,
+                style:
+                    const TextStyle(fontSize: 32, fontWeight: FontWeight.w900)),
+            const Text(
+                'هر سطح ۶ واژه دارد. یکی را کامل کن تا سطح بعدی باز شود.',
+                style: TextStyle(color: muted, height: 1.8)),
+            const SizedBox(height: 20),
+            LayoutBuilder(builder: (context, bounds) {
+              final columns = bounds.maxWidth >= 940
+                  ? 5
+                  : bounds.maxWidth >= 600
+                      ? 3
+                      : 2;
+              final width = (bounds.maxWidth - (columns - 1) * 12) / columns;
+              return Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  for (var index = 0; index < world.levels.length; index++)
+                    SizedBox(width: width, child: levelTile(index)),
+                ],
+              );
+            }),
+          ],
+        ),
+      );
+
+  Widget levelTile(int index) {
+    final category = world;
+    final canPlay = unlocked(category, index);
+    final finished = complete(category, index);
+    final pack = category.levels[index];
+    return GameTile(
+      key: ValueKey('level-$index'),
+      onTap: canPlay ? () => openLevel(index) : null,
+      color: canPlay ? Colors.white : const Color(0xffeceae4),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+                aspectRatio: 1,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Opacity(
+                        opacity: canPlay ? 1 : 0.53,
+                        child: art(pack.first, null)),
+                    if (!canPlay)
+                      const Center(
+                          child: CircleAvatar(
+                        backgroundColor: Colors.white,
+                        radius: 22,
+                        child: Icon(Icons.lock_rounded, color: muted, size: 23),
+                      )),
+                  ],
+                )),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                  child: Text('سطح ${persian(index + 1)}',
+                      style: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.w900))),
+              if (finished)
+                const Icon(Icons.star_rounded, color: Color(0xffa45f14)),
+            ]),
+            Text(
+                '${persian(score(category, index))} از ${persian(pack.length)} واژه',
+                style: const TextStyle(color: muted, height: 1.6)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget backButton(String title, VoidCallback action) => Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: action,
+          icon: const Icon(Icons.arrow_back_rounded),
+          label: Text(title),
+        ),
+      );
+
+  Widget levelProgress() => Row(
+        children: [
+          for (var index = 0; index < words.length; index++)
+            Expanded(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 300),
+                height: 9,
+                margin: const EdgeInsets.symmetric(horizontal: 2),
+                decoration: BoxDecoration(
+                  color: collected.contains(words[index].word)
+                      ? world.accent
+                      : index == animalIndex
+                          ? coral
+                          : paper,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+        ],
+      );
+
+  Widget victory() => Directionality(
+        textDirection: TextDirection.rtl,
+        child: panel(
+          color: const Color(0xffffefcf),
+          child: Column(
+            children: [
+              const Celebration(key: ValueKey('level-win'), size: 118),
+              Text('سطح ${persian(level + 1)} کامل شد!',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 30, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 8),
+              Text(
+                  level + 1 < world.levels.length
+                      ? 'آفرین! شش واژه را تمرین کردی و سطح بعدی باز شد.'
+                      : 'آفرین! همهٔ سطح‌های این دنیا را تمام کردی.',
+                  textAlign: TextAlign.center),
+              const SizedBox(height: 18),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  if (level + 1 < world.levels.length)
+                    FilledButton.icon(
+                      onPressed: () => openLevel(level + 1),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      label: const Text('سطح بعدی'),
+                    ),
+                  TextButton(
+                    onPressed: () => show(Screen.levels),
+                    child: const Text('بازگشت به نقشه'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+
   Widget lesson() => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -305,15 +642,10 @@ class _QuizState extends State<Quiz> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                chip('دنیای حیوانات', Icons.pets_outlined, mint, green),
-                const SizedBox(height: 10),
-                const Text('آماده‌ای یک کلمه یاد بگیری؟',
-                    style: TextStyle(
-                        fontSize: 32,
-                        height: 1.4,
-                        fontWeight: FontWeight.w900)),
-                const Text('با تصویر، صدا و بازی انگلیسی تمرین کن.',
-                    style: TextStyle(color: muted, fontSize: 16, height: 1.8)),
+                backButton('نقشهٔ سطح‌ها', () => show(Screen.levels)),
+                Text('${world.label} · سطح ${persian(level + 1)}',
+                    style: const TextStyle(
+                        fontSize: 28, fontWeight: FontWeight.w900)),
               ],
             ),
           ),
@@ -352,13 +684,29 @@ class _QuizState extends State<Quiz> {
                   chip(stageNames[stage.index], stageIcons[stage.index], mint,
                       green),
                   Text(
-                      'حیوان ${persian(animalIndex + 1)} از ${persian(animals.length)}',
+                      'واژهٔ ${persian(animalIndex + 1)} از ${persian(words.length)}',
                       style: const TextStyle(
                           color: muted, fontWeight: FontWeight.w700)),
                 ],
               ),
               const SizedBox(height: 16),
-              switchStage(),
+              levelProgress(),
+              const SizedBox(height: 17),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 320),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position:
+                        Tween(begin: const Offset(0.06, 0), end: Offset.zero)
+                            .animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: KeyedSubtree(
+                    key: ValueKey('${stage.name}-$animalIndex'),
+                    child: switchStage()),
+              ),
             ],
           ),
         ),
@@ -387,16 +735,19 @@ class _QuizState extends State<Quiz> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Text('اسم این حیوان چیه؟',
+            const Text('اسمش به انگلیسی چیه؟',
                 style: TextStyle(fontWeight: FontWeight.w800, fontSize: 21)),
-            Text(animal.word,
-                textDirection: TextDirection.ltr,
-                textAlign: TextAlign.right,
-                style: const TextStyle(
-                    fontSize: 52,
-                    height: 1.16,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -2)),
+            FittedBox(
+              alignment: AlignmentDirectional.centerStart,
+              fit: BoxFit.scaleDown,
+              child: Text(animal.word,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(
+                      fontSize: 52,
+                      height: 1.16,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -2)),
+            ),
             const SizedBox(height: 13),
             FilledButton.icon(
               onPressed: () => speak(animal),
@@ -509,6 +860,7 @@ class _QuizState extends State<Quiz> {
                 key: const Key('go-spell'),
                 onPressed: () => setState(() {
                   feedback = '';
+                  celebrating = false;
                   stage = Stage.spell;
                 }),
                 child: const Text('بریم کلمه را بسازیم'),
@@ -550,8 +902,9 @@ class _QuizState extends State<Quiz> {
                       border: Border.all(color: border),
                     ),
                     child: Text(i < picks.length ? letters[picks[i]] : '',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w900, fontSize: 22)),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: min(22.0, width * 0.8))),
                   ),
               ],
             );
@@ -598,14 +951,10 @@ class _QuizState extends State<Quiz> {
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: FilledButton(
-                onPressed: () => setState(() {
-                  if (animalIndex == animals.length - 1) albumOpen = true;
-                  animalIndex = (animalIndex + 1) % animals.length;
-                  prepareRound();
-                }),
-                child: Text(animalIndex == animals.length - 1
-                    ? 'بریم آلبوم'
-                    : 'حیوان بعدی'),
+                onPressed: nextWord,
+                child: Text(animalIndex == words.length - 1
+                    ? 'پایان سطح'
+                    : 'واژهٔ بعدی'),
               ),
             ),
         ],
@@ -615,10 +964,16 @@ class _QuizState extends State<Quiz> {
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Semantics(
           liveRegion: true,
-          child: Text(feedback,
-              textAlign: TextAlign.center,
-              style:
-                  const TextStyle(fontWeight: FontWeight.w800, color: green)),
+          child: Column(
+            children: [
+              if (celebrating)
+                Celebration(key: ValueKey(celebrationId), size: 58),
+              Text(feedback,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w800, color: green)),
+            ],
+          ),
         ),
       );
 
@@ -674,25 +1029,25 @@ class _QuizState extends State<Quiz> {
                 children: [
                   const Icon(Icons.auto_stories_rounded, color: ink),
                   const SizedBox(height: 8),
-                  const Text('آلبوم حیوانات من',
+                  const Text('آلبوم من',
                       style:
                           TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
                   Text(
-                      '${persian(collected.length)} از ${persian(animals.length)} کارت',
+                      '${persian(score(world, level))} از ${persian(words.length)} کارت این سطح',
                       style: const TextStyle(color: muted, height: 1.6)),
                   const SizedBox(height: 10),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: LinearProgressIndicator(
                       minHeight: 8,
-                      value: collected.length / animals.length,
+                      value: score(world, level) / words.length,
                       backgroundColor: Colors.white70,
                       color: green,
                     ),
                   ),
                   const SizedBox(height: 6),
                   TextButton(
-                    onPressed: () => changeView(true),
+                    onPressed: () => show(Screen.album),
                     child: const Text('آلبوم را باز کن'),
                   ),
                 ],
@@ -707,15 +1062,26 @@ class _QuizState extends State<Quiz> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('آلبوم حیوانات من',
+            const Text('آلبوم من',
                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 32)),
             Text(
               collected.isEmpty
                   ? 'اولین کلمه را کامل کن تا کارت آن به آلبوم اضافه شود.'
-                  : '${persian(collected.length)} از ${persian(animals.length)} کارت جمع کرده‌ای. برای شنیدن تلفظ، کارت را بزن.',
+                  : 'برای مرور واژه و شنیدن تلفظ، کارت را بزن.',
               style: const TextStyle(color: muted, fontSize: 16, height: 1.8),
             ),
             const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              children: [
+                for (final category in World.values)
+                  ChoiceChip(
+                      label: Text(category.label),
+                      selected: albumWorld == category,
+                      onSelected: (_) => setState(() => albumWorld = category)),
+              ],
+            ),
+            const SizedBox(height: 14),
             LayoutBuilder(builder: (context, constraints) {
               final columns = constraints.maxWidth >= 660 ? 3 : 2;
               final width =
@@ -724,7 +1090,7 @@ class _QuizState extends State<Quiz> {
                 spacing: 12,
                 runSpacing: 12,
                 children: [
-                  for (final item in animals)
+                  for (final item in albumWorld.levels.expand((items) => items))
                     SizedBox(width: width, child: albumCard(item)),
                 ],
               );
@@ -733,7 +1099,7 @@ class _QuizState extends State<Quiz> {
         ),
       );
 
-  Widget albumCard(Animal item) {
+  Widget albumCard(WordCard item) {
     final unlocked = collected.contains(item.word);
     return panel(
       child: Column(
@@ -770,13 +1136,92 @@ class _QuizState extends State<Quiz> {
   }
 }
 
+Widget reveal(Key key, Widget child) => TweenAnimationBuilder<double>(
+      key: key,
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+            offset: Offset(0, 15 * (1 - value)), child: child),
+      ),
+    );
+
+class GameTile extends StatelessWidget {
+  const GameTile(
+      {super.key, required this.child, required this.color, this.onTap});
+
+  final Widget child;
+  final Color color;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: color,
+        elevation: onTap == null ? 0 : 3,
+        shadowColor: const Color(0x40254a39),
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(onTap: onTap, child: child),
+      );
+}
+
+class Celebration extends StatelessWidget {
+  const Celebration({super.key, required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        excludeSemantics: true,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: const Duration(milliseconds: 800),
+            curve: Curves.easeOutCubic,
+            builder: (context, value, child) => Stack(
+              alignment: Alignment.center,
+              children: [
+                for (var i = 0; i < 7; i++)
+                  Transform.translate(
+                    offset:
+                        Offset.fromDirection(i * pi / 3.5, size * 0.39 * value),
+                    child: Opacity(
+                      opacity: 1 - value * 0.60,
+                      child: Icon(Icons.auto_awesome,
+                          size: size * 0.15,
+                          color: [
+                            green,
+                            const Color(0xffbd663c),
+                            const Color(0xffa86c14)
+                          ][i % 3]),
+                    ),
+                  ),
+                Transform.rotate(
+                  angle: (1 - value) * -0.5,
+                  child: Transform.scale(
+                      scale: 0.4 + value * 0.6,
+                      child: Icon(Icons.star_rounded,
+                          size: size * 0.62, color: const Color(0xffde9a22))),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
 String persian(int number) => number
     .toString()
     .split('')
     .map((digit) => '۰۱۲۳۴۵۶۷۸۹'[int.parse(digit)])
     .join();
 
-Widget art(Animal item, double? height) => ClipRRect(
+Widget art(WordCard item, double? height) => ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: ColoredBox(
         color: item.color,

@@ -40,6 +40,7 @@ flutter pub get
 flutter run -d chrome --web-renderer html
 ```
 
-Little Lingo teaches six animal words through listening, picture selection,
-and spelling. Pronunciation clips are bundled, and completed cards are saved
-in the album on the current device or browser.
+Little Lingo has two worlds, animals and fruit, with five levels and six words
+per level. Each word combines listening, picture selection, and spelling.
+Pronunciation clips are bundled, and completing a level unlocks the next one.
+The album and earned progress are saved on the current device or browser.
