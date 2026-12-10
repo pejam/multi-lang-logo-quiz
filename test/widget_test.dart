@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:multi_lang_logo_quiz/main.dart';
@@ -5,6 +7,46 @@ import 'package:multi_lang_logo_quiz/catalog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('migrates the legacy album and resumes the unfinished level', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'little_lingo_album': ['cat', 'dog'],
+    });
+    await tester.pumpWidget(MyApp(playAudio: (_) async {}));
+    await tester.pumpAndSettle();
+    final store = await SharedPreferences.getInstance();
+    final saved = jsonDecode(store.getString('little_lingo_progress')!) as Map;
+    expect(saved['version'], 1);
+    expect(saved['words'], containsAll(['cat', 'dog']));
+    expect(
+      store.getStringList('little_lingo_album'),
+      containsAll(['cat', 'dog']),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('world-animals')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('level-0')));
+    await tester.pumpAndSettle();
+    expect(find.text('rabbit'), findsOneWidget);
+  });
+
+  testWidgets('does not overwrite an unsupported save', (tester) async {
+    const futureSave = '{"version":2,"words":["unknown"]}';
+    SharedPreferences.setMockInitialValues({
+      'little_lingo_album': ['cat'],
+      'little_lingo_progress': futureSave,
+    });
+    await tester.pumpWidget(MyApp(playAudio: (_) async {}));
+    await tester.pumpAndSettle();
+    final store = await SharedPreferences.getInstance();
+    expect(store.getString('little_lingo_progress'), futureSave);
+    await tester.tap(find.text('آلبوم'));
+    await tester.pumpAndSettle();
+    expect(find.text('cat'), findsOneWidget);
+  });
+
+
   testWidgets('Listens, retries, spells cat and opens the saved album card',
       (tester) async {
     SharedPreferences.setMockInitialValues({});

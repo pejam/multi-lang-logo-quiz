@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'pronunciation.dart';
 import 'catalog.dart';
+import 'progress.dart';
 
 void main() => runApp(const MyApp());
 
@@ -18,8 +19,6 @@ const coral = Color(0xffffd6bd);
 const border = Color(0xffe2e8de);
 
 enum Screen { worlds, levels, play, win, album }
-
-enum Stage { learn, find, spell }
 
 const stageNames = ['ببین و گوش کن', 'پیدایش کن', 'کلمه را بساز'];
 const stageIcons = [
@@ -72,15 +71,21 @@ class Quiz extends StatefulWidget {
 
 class _QuizState extends State<Quiz> {
   static const albumKey = 'little_lingo_album';
+  static const progressKey = 'little_lingo_progress';
   final random = Random();
-  final collected = <String>{};
+  final progress = GameProgress();
+  Set<String> get collected => progress.words;
+  LevelSession? session;
+  Future<void> pendingSave = Future.value();
+  bool storageReady = false;
+  bool storageWritable = true;
   final letters = <String>[];
   final picks = <int>[];
   final player = Pronunciation();
   SharedPreferences? preferences;
-  int animalIndex = 0;
+  int get animalIndex => session?.wordIndex ?? 0;
   int audioRequest = 0;
-  Stage stage = Stage.learn;
+  Stage get stage => session?.stage ?? Stage.learn;
   late List<WordCard> options;
   WordCard? guess;
   bool meaning = false;
@@ -95,15 +100,16 @@ class _QuizState extends State<Quiz> {
   List<WordCard> get words => world.levels[level];
   WordCard get animal => words[animalIndex];
 
-  int score(World category, int index) => category.levels[index]
-      .where((word) => collected.contains(word.word))
-      .length;
+  List<List<String>> levelWords(World category) => category.levels
+      .map((level) => level.map((card) => card.word).toList())
+      .toList();
 
+  int score(World category, int index) =>
+      progress.score(levelWords(category)[index]);
   bool complete(World category, int index) =>
-      score(category, index) == category.levels[index].length;
-
+      progress.isComplete(levelWords(category)[index]);
   bool unlocked(World category, int index) =>
-      index == 0 || complete(category, index - 1);
+      progress.isUnlocked(levelWords(category), index);
 
   void show(Screen next) => setState(() {
         if (next == Screen.album) albumWorld = world;
@@ -111,12 +117,10 @@ class _QuizState extends State<Quiz> {
       });
 
   void openLevel(int index) {
-    if (!unlocked(world, index)) return;
+    if (!storageReady || !unlocked(world, index)) return;
     setState(() {
       level = index;
-      final unfinished =
-          words.indexWhere((word) => !collected.contains(word.word));
-      animalIndex = unfinished < 0 ? 0 : unfinished;
+      session = progress.open(levelWords(world), index);
       prepareRound();
       screen = Screen.play;
     });
@@ -124,10 +128,9 @@ class _QuizState extends State<Quiz> {
 
   void nextWord() {
     setState(() {
-      if (animalIndex + 1 == words.length) {
+      if (session!.nextWord()) {
         screen = Screen.win;
       } else {
-        animalIndex++;
         prepareRound();
       }
     });
@@ -151,21 +154,50 @@ class _QuizState extends State<Quiz> {
     try {
       final store = await SharedPreferences.getInstance();
       if (!mounted) return;
-      final earnedBeforeRestore = collected.isNotEmpty;
       preferences = store;
-      setState(() => collected.addAll(store.getStringList(albumKey) ?? []));
-      if (earnedBeforeRestore) await saveAlbum();
+      final legacy = store.getStringList(albumKey) ?? <String>[];
+      try {
+        final restored = GameProgress.decode(
+          store.getString(progressKey),
+          legacy,
+        );
+        setState(() {
+          progress.merge(restored.words);
+          storageReady = true;
+        });
+        await saveAlbum();
+      } on FormatException {
+        // Keep the old album visible, but never overwrite a newer save.
+        setState(() {
+          progress.merge(legacy);
+          storageWritable = false;
+          storageReady = true;
+        });
+      }
     } catch (_) {
-      // The game can still keep the album in memory this session.
+      if (!mounted) return;
+      setState(() {
+        storageWritable = false;
+        storageReady = true;
+      });
     }
   }
 
-  Future<void> saveAlbum() async {
-    try {
-      await preferences?.setStringList(albumKey, collected.toList());
-    } catch (_) {
-      // The current album stays available if browser storage is disabled.
+  Future<void> saveAlbum() {
+    if (!storageReady || !storageWritable || preferences == null) {
+      return Future.value();
     }
+    final encoded = progress.encode();
+    final legacy = progress.words.toList()..sort();
+    pendingSave = pendingSave.then((_) async {
+      try {
+        await preferences!.setString(progressKey, encoded);
+        await preferences!.setStringList(albumKey, legacy);
+      } catch (_) {
+        // The current album remains available if storage is disabled.
+      }
+    });
+    return pendingSave;
   }
 
   void prepareRound() {
@@ -179,7 +211,6 @@ class _QuizState extends State<Quiz> {
     picks.clear();
     guess = null;
     meaning = false;
-    stage = Stage.learn;
     feedback = '';
     celebrating = false;
   }
@@ -205,7 +236,7 @@ class _QuizState extends State<Quiz> {
 
   void findAnimal() {
     setState(() {
-      stage = Stage.find;
+      session!.startFind();
       celebrating = false;
       feedback = '';
     });
@@ -235,7 +266,7 @@ class _QuizState extends State<Quiz> {
       feedback = '';
       if (spelled) {
         celebrate();
-        final unlocked = collected.add(animal.word);
+        final unlocked = session!.completeWord();
         feedback = unlocked
             ? 'آفرین! کارت تازه به آلبومت اضافه شد.'
             : 'آفرین! کلمه را درست ساختی.';
@@ -517,7 +548,7 @@ class _QuizState extends State<Quiz> {
 
   Widget levelTile(int index) {
     final category = world;
-    final canPlay = unlocked(category, index);
+    final canPlay = storageReady && unlocked(category, index);
     final finished = complete(category, index);
     final pack = category.levels[index];
     return GameTile(
@@ -861,7 +892,7 @@ class _QuizState extends State<Quiz> {
                 onPressed: () => setState(() {
                   feedback = '';
                   celebrating = false;
-                  stage = Stage.spell;
+                  session!.startSpell();
                 }),
                 child: const Text('بریم کلمه را بسازیم'),
               ),
