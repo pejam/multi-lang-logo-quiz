@@ -72,6 +72,10 @@ class Quiz extends StatefulWidget {
 class _QuizState extends State<Quiz> {
   static const albumKey = 'little_lingo_album';
   static const progressKey = 'little_lingo_progress';
+  static const mutedKey = 'little_lingo_mute_pronunciation';
+  static const motionKey = 'little_lingo_reduce_motion';
+  static const celebrationKey = 'little_lingo_celebrations';
+  static const wordsPerRound = 3;
   final random = Random();
   final progress = GameProgress();
   Set<String> get collected => progress.words;
@@ -96,6 +100,19 @@ class _QuizState extends State<Quiz> {
   bool celebrating = false;
   int celebrationId = 0;
   String feedback = '';
+  int roundStart = 0;
+  bool pronunciationMuted = false;
+  bool reducedMotion = false;
+  bool celebrationsEnabled = true;
+  bool visualPractice = false;
+  bool showOfflineActivity = false;
+
+  bool get motionOff =>
+      reducedMotion || MediaQuery.of(context).disableAnimations;
+
+  bool get atRoundBreak =>
+      animalIndex < words.length - 1 &&
+      animalIndex - roundStart + 1 == wordsPerRound;
 
   List<WordCard> get words => world.levels[level];
   WordCard get animal => words[animalIndex];
@@ -121,6 +138,7 @@ class _QuizState extends State<Quiz> {
     setState(() {
       level = index;
       session = progress.open(levelWords(world), index);
+      roundStart = animalIndex;
       prepareRound();
       screen = Screen.play;
     });
@@ -131,9 +149,29 @@ class _QuizState extends State<Quiz> {
       if (session!.nextWord()) {
         screen = Screen.win;
       } else {
+        if (animalIndex - roundStart == wordsPerRound) roundStart = animalIndex;
         prepareRound();
       }
     });
+  }
+
+  void stopForNow() {
+    stopAudio();
+    show(Screen.levels);
+  }
+
+  void stopAudio() {
+    if (audioRequest == 0) return;
+    audioRequest++;
+    if (widget.playAudio == null) unawaited(stopPlayer());
+  }
+
+  Future<void> stopPlayer() async {
+    try {
+      await player.dispose();
+    } catch (_) {
+      // Playback may already have stopped or be unavailable on this device.
+    }
   }
 
   void celebrate() {
@@ -155,6 +193,9 @@ class _QuizState extends State<Quiz> {
       final store = await SharedPreferences.getInstance();
       if (!mounted) return;
       preferences = store;
+      pronunciationMuted = store.getBool(mutedKey) ?? false;
+      reducedMotion = store.getBool(motionKey) ?? false;
+      celebrationsEnabled = store.getBool(celebrationKey) ?? true;
       final legacy = store.getStringList(albumKey) ?? <String>[];
       try {
         final restored = GameProgress.decode(
@@ -211,11 +252,14 @@ class _QuizState extends State<Quiz> {
     picks.clear();
     guess = null;
     meaning = false;
+    visualPractice = false;
+    showOfflineActivity = false;
     feedback = '';
     celebrating = false;
   }
 
   Future<void> speak(WordCard item, {bool prompt = false}) async {
+    if (pronunciationMuted) return;
     final request = ++audioRequest;
     final asset = item.sound(prompt);
     try {
@@ -237,10 +281,11 @@ class _QuizState extends State<Quiz> {
   void findAnimal() {
     setState(() {
       session!.startFind();
+      visualPractice = pronunciationMuted;
       celebrating = false;
       feedback = '';
     });
-    unawaited(speak(animal, prompt: true));
+    if (!visualPractice) unawaited(speak(animal, prompt: true));
   }
 
   void pickAnimal(WordCard choice) {
@@ -250,9 +295,11 @@ class _QuizState extends State<Quiz> {
       if (correctChoice) celebrate();
       feedback = correctChoice
           ? 'آفرین! درست پیداش کردی.'
-          : 'دوباره گوش کن و امتحان کن.';
+          : visualPractice
+              ? 'به واژه نگاه کن و دوباره امتحان کن.'
+              : 'دوباره گوش کن و امتحان کن.';
     });
-    if (correctChoice) unawaited(speak(animal));
+    if (correctChoice && !visualPractice) unawaited(speak(animal));
   }
 
   void pickLetter(int index) {
@@ -281,7 +328,7 @@ class _QuizState extends State<Quiz> {
   @override
   void dispose() {
     if (widget.playAudio == null && audioRequest > 0) {
-      unawaited(player.dispose());
+      unawaited(stopPlayer());
     }
     super.dispose();
   }
@@ -315,7 +362,9 @@ class _QuizState extends State<Quiz> {
                   child: Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 1120),
-                      child: reveal(ValueKey(screen), screenContent()),
+                      child: motionOff
+                          ? screenContent()
+                          : reveal(ValueKey(screen), screenContent()),
                     ),
                   ),
                 ),
@@ -332,37 +381,129 @@ class _QuizState extends State<Quiz> {
             constraints: const BoxConstraints(maxWidth: 1160),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
-              child: Row(
-                children: [
-                  Container(
-                    width: 43,
-                    height: 43,
-                    decoration: BoxDecoration(
-                      color: green,
-                      borderRadius: BorderRadius.circular(14),
+              child: LayoutBuilder(builder: (context, bounds) {
+                final brand = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 43,
+                      height: 43,
+                      decoration: BoxDecoration(
+                        color: green,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(Icons.pets_rounded,
+                          color: Colors.white, size: 23),
                     ),
-                    child: const Icon(Icons.pets_rounded,
-                        color: Colors.white, size: 23),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text('Little Lingo',
-                        style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -1)),
-                  ),
-                  nav('بازی', Icons.sports_esports_outlined,
-                      screen != Screen.album, () => show(Screen.worlds)),
-                  const SizedBox(width: 4),
-                  nav('آلبوم', Icons.auto_stories_outlined,
-                      screen == Screen.album, () => show(Screen.album)),
-                ],
-              ),
+                    const SizedBox(width: 10),
+                    const Flexible(
+                      child: Text('Little Lingo',
+                          style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -1)),
+                    ),
+                  ],
+                );
+                final actions = Wrap(
+                  spacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    nav('بازی', Icons.sports_esports_outlined,
+                        screen != Screen.album, () => show(Screen.worlds)),
+                    nav('آلبوم', Icons.auto_stories_outlined,
+                        screen == Screen.album, () => show(Screen.album)),
+                    IconButton(
+                      tooltip: 'تنظیمات صدا و حرکت',
+                      icon: const Icon(Icons.settings_outlined),
+                      onPressed: storageReady ? openSettings : null,
+                    ),
+                  ],
+                );
+                final compact = bounds.maxWidth < 430 ||
+                    MediaQuery.of(context).textScaleFactor > 1.4;
+                return compact
+                    ? Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [brand, actions])
+                    : Row(children: [Expanded(child: brand), actions]);
+              }),
             ),
           ),
         ),
       );
+
+  Future<void> openSettings() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, updateDialog) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تنظیمات بازی'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SwitchListTile(
+                  title: const Text('صدای تلفظ'),
+                  value: !pronunciationMuted,
+                  onChanged: (enabled) {
+                    setState(() {
+                      pronunciationMuted = !enabled;
+                      if (!enabled &&
+                          screen == Screen.play &&
+                          stage == Stage.find &&
+                          guess == null) {
+                        visualPractice = true;
+                      }
+                    });
+                    if (!enabled) stopAudio();
+                    updateDialog(() {});
+                    unawaited(saveSetting(mutedKey, !enabled));
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('حرکت کمتر'),
+                  value: reducedMotion,
+                  onChanged: (enabled) {
+                    setState(() => reducedMotion = enabled);
+                    updateDialog(() {});
+                    unawaited(saveSetting(motionKey, enabled));
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('جلوه‌های جشن'),
+                  value: celebrationsEnabled,
+                  onChanged: (enabled) {
+                    setState(() => celebrationsEnabled = enabled);
+                    updateDialog(() {});
+                    unawaited(saveSetting(celebrationKey, enabled));
+                  },
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('بستن'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> saveSetting(String key, bool value) async {
+    try {
+      await preferences?.setBool(key, value);
+    } catch (_) {
+      // Keep the setting active for this session if storage is unavailable.
+    }
+  }
 
   Widget nav(String label, IconData icon, bool selected, VoidCallback action) =>
       TextButton.icon(
@@ -609,7 +750,9 @@ class _QuizState extends State<Quiz> {
           for (var index = 0; index < words.length; index++)
             Expanded(
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 300),
+                duration: motionOff
+                    ? Duration.zero
+                    : const Duration(milliseconds: 300),
                 height: 9,
                 margin: const EdgeInsets.symmetric(horizontal: 2),
                 decoration: BoxDecoration(
@@ -631,7 +774,7 @@ class _QuizState extends State<Quiz> {
           color: const Color(0xffffefcf),
           child: Column(
             children: [
-              const Celebration(key: ValueKey('level-win'), size: 118),
+              if (celebrationsEnabled) celebration(size: 118),
               Text('سطح ${persian(level + 1)} کامل شد!',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
@@ -643,26 +786,49 @@ class _QuizState extends State<Quiz> {
                       : 'آفرین! همهٔ سطح‌های این دنیا را تمام کردی.',
                   textAlign: TextAlign.center),
               const SizedBox(height: 18),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 12,
-                runSpacing: 10,
-                children: [
-                  if (level + 1 < world.levels.length)
-                    FilledButton.icon(
-                      onPressed: () => openLevel(level + 1),
-                      icon: const Icon(Icons.arrow_back_rounded),
-                      label: const Text('سطح بعدی'),
-                    ),
-                  TextButton(
-                    onPressed: () => show(Screen.levels),
-                    child: const Text('بازگشت به نقشه'),
-                  ),
-                ],
+              stoppingActions(
+                level + 1 < world.levels.length
+                    ? () => openLevel(level + 1)
+                    : () => show(Screen.worlds),
               ),
             ],
           ),
         ),
+      );
+
+  Widget celebration({required double size}) => motionOff
+      ? Icon(Icons.star_rounded,
+          size: size * 0.62, color: const Color(0xffde9a22))
+      : Celebration(key: ValueKey(celebrationId), size: size);
+
+  Widget stoppingActions(VoidCallback onContinue) => Column(
+        children: [
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              FilledButton(
+                  onPressed: stopForNow, child: const Text('فعلاً تمام')),
+              OutlinedButton(
+                  onPressed: onContinue, child: const Text('ادامهٔ بازی')),
+            ],
+          ),
+          TextButton(
+            onPressed: () =>
+                setState(() => showOfflineActivity = !showOfflineActivity),
+            child: Text(showOfflineActivity
+                ? 'بستن پیشنهاد'
+                : 'پیشنهاد بازی بدون صفحه'),
+          ),
+          if (showOfflineActivity)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(world == World.fruits
+                  ? 'با یک بزرگ‌تر یک میوه پیدا کن و اسم انگلیسی‌اش را بگو.'
+                  : 'با یک بزرگ‌تر صدای یک حیوان را تقلید کن و اسم انگلیسی‌اش را بگو.'),
+            ),
+        ],
       );
 
   Widget lesson() => Column(
@@ -724,7 +890,9 @@ class _QuizState extends State<Quiz> {
               levelProgress(),
               const SizedBox(height: 17),
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 320),
+                duration: motionOff
+                    ? Duration.zero
+                    : const Duration(milliseconds: 320),
                 transitionBuilder: (child, animation) => FadeTransition(
                   opacity: animation,
                   child: SlideTransition(
@@ -781,7 +949,7 @@ class _QuizState extends State<Quiz> {
             ),
             const SizedBox(height: 13),
             FilledButton.icon(
-              onPressed: () => speak(animal),
+              onPressed: pronunciationMuted ? null : () => speak(animal),
               icon: const Icon(Icons.volume_up_rounded),
               label: const Text('تلفظ را بشنو'),
             ),
@@ -820,17 +988,47 @@ class _QuizState extends State<Quiz> {
   Widget find() => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('به صدا گوش کن و تصویر درست را بزن.',
-              style: TextStyle(fontSize: 21, fontWeight: FontWeight.w900)),
+          Text(
+              visualPractice
+                  ? 'تمرین دیداری · واژه را بخوان و تصویرش را پیدا کن.'
+                  : 'به صدا گوش کن و تصویر درست را بزن.',
+              style:
+                  const TextStyle(fontSize: 21, fontWeight: FontWeight.w900)),
           const SizedBox(height: 12),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: FilledButton.icon(
-              onPressed: () => speak(animal, prompt: true),
-              icon: const Icon(Icons.volume_up_rounded),
-              label: const Text('دوباره گوش کن'),
+          if (visualPractice)
+            Text(animal.word,
+                key: const Key('visual-target'),
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.center,
+                style:
+                    const TextStyle(fontSize: 28, fontWeight: FontWeight.w900))
+          else
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.icon(
+                onPressed: pronunciationMuted
+                    ? null
+                    : () => speak(animal, prompt: true),
+                icon: const Icon(Icons.volume_up_rounded),
+                label: const Text('دوباره گوش کن'),
+              ),
             ),
-          ),
+          if (!correctChoice && (!visualPractice || !pronunciationMuted))
+            TextButton(
+              onPressed: () {
+                final showWord = !visualPractice;
+                if (showWord) stopAudio();
+                setState(() {
+                  visualPractice = showWord;
+                  guess = null;
+                  feedback = '';
+                });
+                if (!showWord) unawaited(speak(animal, prompt: true));
+              },
+              child: Text(visualPractice
+                  ? 'بازگشت به تمرین شنیداری'
+                  : 'تمرین دیداری بدون صدا'),
+            ),
           const SizedBox(height: 16),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -843,12 +1041,14 @@ class _QuizState extends State<Quiz> {
                       children: [
                         Semantics(
                           button: true,
-                          label:
-                              'تصویر ${persian(options.indexOf(choice) + 1)}',
+                          label: 'تصویر ${choice.meaning}',
+                          enabled: !correctChoice,
+                          selected: guess == choice,
                           child: InkWell(
                             key: ValueKey('choice-${choice.word}'),
                             borderRadius: BorderRadius.circular(17),
-                            onTap: () => pickAnimal(choice),
+                            onTap:
+                                correctChoice ? null : () => pickAnimal(choice),
                             child: Container(
                               padding: const EdgeInsets.all(3),
                               decoration: BoxDecoration(
@@ -909,7 +1109,7 @@ class _QuizState extends State<Quiz> {
           Center(child: SizedBox(width: 145, child: art(animal, 112))),
           Center(
             child: TextButton.icon(
-              onPressed: () => speak(animal),
+              onPressed: pronunciationMuted ? null : () => speak(animal),
               icon: const Icon(Icons.volume_up_rounded),
               label: const Text('تلفظ را بشنو'),
             ),
@@ -978,7 +1178,10 @@ class _QuizState extends State<Quiz> {
                 label: const Text('راهنما'),
               ),
             )
-          else
+          else if (atRoundBreak) ...[
+            const Text('دور کوتاه کامل شد!', textAlign: TextAlign.center),
+            stoppingActions(nextWord),
+          ] else
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: FilledButton(
@@ -997,8 +1200,7 @@ class _QuizState extends State<Quiz> {
           liveRegion: true,
           child: Column(
             children: [
-              if (celebrating)
-                Celebration(key: ValueKey(celebrationId), size: 58),
+              if (celebrating && celebrationsEnabled) celebration(size: 58),
               Text(feedback,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
@@ -1138,7 +1340,7 @@ class _QuizState extends State<Quiz> {
         children: [
           if (unlocked)
             InkWell(
-              onTap: () => speak(item),
+              onTap: pronunciationMuted ? null : () => speak(item),
               borderRadius: BorderRadius.circular(16),
               child: AspectRatio(aspectRatio: 1.2, child: art(item, null)),
             )
@@ -1155,7 +1357,7 @@ class _QuizState extends State<Quiz> {
           if (unlocked) ...[
             const SizedBox(height: 6),
             TextButton.icon(
-              onPressed: () => speak(item),
+              onPressed: pronunciationMuted ? null : () => speak(item),
               icon: const Icon(Icons.volume_up_rounded, size: 20),
               label: Text(item.word, textDirection: TextDirection.ltr),
             ),
@@ -1288,8 +1490,10 @@ Widget chip(String label, IconData icon, Color background, Color foreground) =>
         children: [
           Icon(icon, size: 16, color: foreground),
           const SizedBox(width: 6),
-          Text(label,
-              style: TextStyle(color: foreground, fontWeight: FontWeight.w800)),
+          Flexible(
+              child: Text(label,
+                  style: TextStyle(
+                      color: foreground, fontWeight: FontWeight.w800))),
         ],
       ),
     );
