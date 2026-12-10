@@ -1,16 +1,45 @@
-# multi_lang_logo_quiz
+# Multi-language Logo Quiz
 
-A new Flutter project.
+Flutter quiz with animal images and a Kotlin Android entry point.
 
-## Getting Started
+## Run on Android
 
-This project is a starting point for a Flutter application.
+Use Flutter 3.7.7, JDK 17, and Android SDK Platform 36. Flutter supplies the
+Gradle wrapper scripts during the first build.
 
-A few resources to get you started if this is your first Flutter project:
+```sh
+flutter pub get
+flutter devices
+flutter run -d <android-device-id>
+```
 
-- [Lab: Write your first Flutter app](https://flutter.dev/docs/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://flutter.dev/docs/cookbook)
+The Android build uses Kotlin 2.5.0, Android Gradle Plugin 8.13.2, and
+Gradle 8.14.4.
 
-For help getting started with Flutter, view our
-[online documentation](https://flutter.dev/docs), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+### Build a smaller APK
+
+```sh
+flutter build apk --release --split-per-abi
+```
+
+Choose the APK for your device from `build/app/outputs/flutter-apk/`.
+Most current phones use `app-arm64-v8a-release.apk`. These local builds use
+the debug signing key defined in the project.
+
+## Check the project
+
+```sh
+flutter analyze
+flutter test
+```
+
+## Run in a browser
+
+```sh
+flutter pub get
+flutter run -d chrome --web-renderer html
+```
+
+Little Lingo teaches six animal words through listening, picture selection,
+and spelling. Pronunciation clips are bundled, and completed cards are saved
+in the album on the current device or browser.

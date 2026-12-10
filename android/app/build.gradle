@@ -23,28 +23,58 @@ if (flutterVersionName == null) {
 
 apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
-apply from: "$flutterRoot/packages/flutter_tools/gradle/flutter.gradle"
+
+def flutterGradle = file("$flutterRoot/packages/flutter_tools/gradle/flutter.gradle")
+def flutterScript = flutterGradle.getText('UTF-8')
+def legacyFlutter = flutterScript.contains('destinationDir libJar.parentFile')
+if (legacyFlutter) {
+    // Flutter 3.7 uses Jar methods removed in Gradle 8.
+    def compatibleScript = new File(rootProject.buildDir, 'flutter-compat/flutter.gradle')
+    compatibleScript.parentFile.mkdirs()
+    compatibleScript.setText(flutterScript
+        .replace("classpath 'com.android.tools.build:gradle:7.4.0'",
+            "classpath 'com.android.tools.build:gradle:${rootProject.agpVersion}'")
+        .replace('destinationDir libJar.parentFile', 'destinationDirectory.set(libJar.parentFile)')
+        .replace('archiveName libJar.name', 'archiveFileName.set(libJar.name)'), 'UTF-8')
+    flutterGradle = compatibleScript
+}
+apply from: flutterGradle
+if (legacyFlutter) {
+    android.applicationVariants.all { variant ->
+        def variantSuffix = variant.name.capitalize()
+        tasks.matching { it.name == "compress${variantSuffix}Assets" }.configureEach {
+            dependsOn "copyFlutterAssets${variantSuffix}"
+        }
+    }
+}
 
 android {
-    compileSdkVersion 30
+    namespace 'ir.mpprog.multi_lang_logo_quiz'
+    compileSdk 36
 
-    sourceSets {
-        main.java.srcDirs += 'src/main/kotlin'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId "ir.mpprog.multi_lang_logo_quiz"
-        minSdkVersion 16
-        targetSdkVersion 30
+        applicationId 'ir.mpprog.multi_lang_logo_quiz'
+        minSdk 24
+        targetSdk 36
         versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
     }
 
+    packagingOptions {
+        jniLibs {
+            // Compress native libraries in APKs to reduce sideload download size.
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // Use debug signing for local release testing.
             signingConfig signingConfigs.debug
         }
     }
@@ -54,6 +84,6 @@ flutter {
     source '../..'
 }
 
-dependencies {
-    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:$kotlin_version"
+kotlin {
+    jvmToolchain(17)
 }
